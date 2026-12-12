@@ -1,0 +1,55 @@
+{
+  "name": "wd-matchroom",
+  "productName": "WD Matchroom",
+  "version": "23.0.0",
+  "description": "WD's Women's First Team Matchroom",
+  "author": "Wadi Degla SC Women's First Team",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:mac": "electron-builder --mac dir --universal --publish never",
+    "build:win": "electron-builder --win nsis --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "com.wadidegla.matchroom",
+    "productName": "WD Matchroom",
+    "copyright": "Wadi Degla SC",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "prompt.html",
+      "prompt-preload.js",
+      "prompt.js",
+      "app/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.sports",
+      "icon": "build/icon.png",
+      "identity": null,
+      "hardenedRuntime": false
+    },
+    "win": {
+      "icon": "build/icon.png",
+      "artifactName": "WD-Matchroom-Windows-Setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "WD Matchroom",
+      "deleteAppDataOnUninstall": false
+    }
+  }
+}
