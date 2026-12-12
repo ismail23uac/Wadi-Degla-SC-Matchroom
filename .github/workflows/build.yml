@@ -1,0 +1,82 @@
+name: Build Matchroom app
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install tools
+        run: npm install
+      - name: Build the Mac app (Apple chip and Intel)
+        run: npx electron-builder --mac dir --universal --publish never
+      - name: Seal the app and make the installer
+        run: |
+          set -e
+          VER=$(node -p "require('./package.json').version.split('.')[0]")
+          APP=$(find dist -maxdepth 2 -name "*.app" -type d | head -n 1)
+          echo "App: $APP"
+          codesign --force --deep --sign - "$APP"
+          mkdir -p dmgroot
+          cp -R "$APP" dmgroot/
+          ln -s /Applications dmgroot/Applications
+          hdiutil create -volname "WD Matchroom" -srcfolder dmgroot -ov -format UDZO "WD-Matchroom-v${VER}-Mac.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac
+          path: WD-Matchroom-v*-Mac.dmg
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install tools
+        run: npm install
+      - name: Build the Windows app
+        run: npx electron-builder --win nsis --x64 --publish never
+      - name: Name the installer
+        shell: bash
+        run: |
+          VER=$(node -p "require('./package.json').version.split('.')[0]")
+          mv dist/WD-Matchroom-Windows-Setup.exe "WD-Matchroom-v${VER}-Windows-Setup.exe"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: WD-Matchroom-v*-Windows-Setup.exe
+          if-no-files-found: error
+
+  release:
+    needs: [mac, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Read version
+        id: ver
+        run: echo "v=$(node -p "require('./package.json').version.split('.')[0]")" >> "$GITHUB_OUTPUT"
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: v${{ steps.ver.outputs.v }}
+          name: Matchroom version ${{ steps.ver.outputs.v }}
+          body: |
+            WD's Women's First Team Matchroom, version ${{ steps.ver.outputs.v }}.
+            Mac: download the .dmg file. Windows: download the -Windows-Setup.exe file.
+          files: out/*
+          overwrite_files: true
