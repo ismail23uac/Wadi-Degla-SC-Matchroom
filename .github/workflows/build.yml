@@ -71,12 +71,23 @@ jobs:
       - name: Read version
         id: ver
         run: echo "v=$(node -p "require('./package.json').version.split('.')[0]")" >> "$GITHUB_OUTPUT"
+      - name: Prepare the Update now files
+        run: |
+          set -e
+          FILE="WD_Womens_First_Team_Matchroom_v${{ steps.ver.outputs.v }}.html"
+          test -f "app/$FILE" || { echo "app/$FILE is missing. The number in package.json and the app file name must match."; exit 1; }
+          cp "app/$FILE" out/
+          SHELL_REV=$(node -p "require('./package.json').matchroom.shell")
+          SUM=$(sha256sum "out/$FILE" | cut -d' ' -f1)
+          echo "{\"version\": ${{ steps.ver.outputs.v }}, \"file\": \"$FILE\", \"sha256\": \"$SUM\", \"shell\": $SHELL_REV}" > out/latest.json
+          cat out/latest.json
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.v }}
           name: Matchroom version ${{ steps.ver.outputs.v }}
           body: |
             WD's Women's First Team Matchroom, version ${{ steps.ver.outputs.v }}.
-            Mac: download the .dmg file. Windows: download the -Windows-Setup.exe file.
+            Already have the app? Open Settings and click Update now.
+            New install: Mac, download the .dmg file. Windows, download the -Windows-Setup.exe file.
           files: out/*
           overwrite_files: true
