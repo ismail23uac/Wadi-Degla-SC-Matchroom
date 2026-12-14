@@ -12,7 +12,7 @@ Find the installers under **Releases** on the right of this page:
 
 1. Upload the new `WD_Womens_First_Team_Matchroom_vNN.html` into the `app` folder
    (and delete the old one).
-2. In `package.json`, change `"version": "23.0.0"` to the new number, e.g. `"24.0.0"`.
+2. In `package.json`, change `"version": "24.0.0"` to the new number, e.g. `"25.0.0"`.
 3. Wait about 10 minutes; the new version appears under Releases.
 
 ## What is in here

@@ -1,23 +1,18 @@
 // WD Matchroom desktop app (Electron).
 // Shows the newest WD_Womens_First_Team_Matchroom_vNN.html from the app/ folder.
 
-const { app, BrowserWindow, protocol, session, shell, ipcMain } = require('electron');
+const { app, BrowserWindow, session, shell, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const http = require('http');
 
-const SCHEME = 'app';
-const HOST = 'matchroom';
-const ORIGIN = `${SCHEME}://${HOST}`;
+// Matchroom runs from a private address on this computer only
+// (http://localhost:41723). YouTube accepts embeds from localhost, and the
+// fixed port keeps projects saved inside the app (IndexedDB) in the same place
+// for every future version of the app.
+const PORT = 41723;
+const ORIGIN = `http://localhost:${PORT}`;
 const APP_DIR = path.join(__dirname, 'app');
-
-// A fixed, secure origin, so projects saved inside the app (IndexedDB) stay
-// in the same place for every future version of the app.
-protocol.registerSchemesAsPrivileged([
-  {
-    scheme: SCHEME,
-    privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true }
-  }
-]);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -42,21 +37,44 @@ const MIME = {
   '.json': 'application/json'
 };
 
-function serveAppFiles() {
-  protocol.handle(SCHEME, async (request) => {
-    try {
-      const url = new URL(request.url);
-      if (url.host !== HOST) return new Response('Not found', { status: 404 });
-      const rel = decodeURIComponent(url.pathname).replace(/^\/+/, '') || newestAppFile();
-      const full = path.normalize(path.join(APP_DIR, rel));
-      if (!full.startsWith(APP_DIR + path.sep)) return new Response('Not found', { status: 404 });
-      const data = await fs.promises.readFile(full);
-      const type = MIME[path.extname(full).toLowerCase()] || 'application/octet-stream';
-      return new Response(data, { headers: { 'content-type': type } });
-    } catch {
-      return new Response('Not found', { status: 404 });
+const ALLOWED_HOSTS = new Set([`localhost:${PORT}`, `127.0.0.1:${PORT}`, `[::1]:${PORT}`]);
+
+async function handleRequest(req, res) {
+  try {
+    if (!ALLOWED_HOSTS.has(String(req.headers.host || '').toLowerCase()) || !['GET', 'HEAD'].includes(req.method)) {
+      res.writeHead(404).end();
+      return;
     }
-  });
+    const pathname = new URL(req.url, ORIGIN).pathname;
+    const rel = decodeURIComponent(pathname).replace(/^\/+/, '') || newestAppFile();
+    const full = path.normalize(path.join(APP_DIR, rel));
+    if (!full.startsWith(APP_DIR + path.sep)) {
+      res.writeHead(404).end();
+      return;
+    }
+    const data = await fs.promises.readFile(full);
+    res.writeHead(200, {
+      'Content-Type': MIME[path.extname(full).toLowerCase()] || 'application/octet-stream',
+      'Content-Length': data.length,
+      'Cache-Control': 'no-store',
+      'X-Content-Type-Options': 'nosniff'
+    });
+    res.end(req.method === 'HEAD' ? undefined : data);
+  } catch {
+    if (!res.headersSent) res.writeHead(404);
+    res.end();
+  }
+}
+
+// Serve the app folder on this computer only (never on the network).
+function serveAppFiles() {
+  const listen = (host) =>
+    new Promise((resolve, reject) => {
+      const server = http.createServer(handleRequest);
+      server.once('error', reject);
+      server.listen(PORT, host, () => resolve(server));
+    });
+  return listen('127.0.0.1').then(() => listen('::1').catch(() => null));
 }
 
 function isOwnPage(url) {
@@ -93,7 +111,8 @@ function setUpSession() {
     'display-capture',
     'fileSystem',
     'clipboard-sanitized-write',
-    'pointerLock'
+    'pointerLock',
+    'mediaKeySystem'
   ]);
   ses.setPermissionRequestHandler((_wc, permission, callback) => callback(allowed.has(permission)));
   ses.setPermissionCheckHandler((_wc, permission) => allowed.has(permission));
@@ -110,21 +129,6 @@ function setUpSession() {
       }
     },
     { useSystemPicker: false }
-  );
-
-  // YouTube refuses to play embedded videos when the page sends no Referer,
-  // which is the case for a desktop app. Add one for YouTube requests only.
-  ses.webRequest.onBeforeSendHeaders(
-    { urls: ['*://*.youtube.com/*', '*://*.youtube-nocookie.com/*', '*://*.ytimg.com/*', '*://*.googlevideo.com/*'] },
-    (details, callback) => {
-      const headers = details.requestHeaders;
-      const ref = headers.Referer || headers.referer || '';
-      if (!/^https?:\/\//i.test(ref)) {
-        delete headers.referer;
-        headers.Referer = 'https://www.youtube.com/';
-      }
-      callback({ requestHeaders: headers });
-    }
   );
 }
 
@@ -202,8 +206,17 @@ app.on('second-instance', () => {
   mainWindow.focus();
 });
 
-app.whenReady().then(() => {
-  serveAppFiles();
+app.whenReady().then(async () => {
+  try {
+    await serveAppFiles();
+  } catch (err) {
+    dialog.showErrorBox(
+      'WD Matchroom could not start',
+      `Another program on this computer is using port ${PORT}, which Matchroom needs. Restart the computer and open Matchroom again.\n\n(${err && err.message})`
+    );
+    app.quit();
+    return;
+  }
   setUpSession();
   createWindow();
   app.on('activate', () => {
