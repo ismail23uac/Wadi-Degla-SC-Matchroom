@@ -4,6 +4,8 @@ const { contextBridge, ipcRenderer, webFrame } = require('electron');
 
 contextBridge.exposeInMainWorld('wdDesktop', {
   isDesktopApp: true,
+  checkForUpdate: () => ipcRenderer.invoke('wd-update-check'),
+  installUpdate: () => ipcRenderer.invoke('wd-update-install'),
   prompt: (message, defaultValue) =>
     ipcRenderer.sendSync(
       'wd-prompt',

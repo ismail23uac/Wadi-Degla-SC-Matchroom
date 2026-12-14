@@ -1,7 +1,8 @@
 // WD Matchroom desktop app (Electron).
 // Shows the newest WD_Womens_First_Team_Matchroom_vNN.html from the app/ folder.
 
-const { app, BrowserWindow, session, shell, ipcMain, dialog } = require('electron');
+const { app, BrowserWindow, session, shell, ipcMain, dialog, net } = require('electron');
+const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -13,6 +14,14 @@ const http = require('http');
 const PORT = 41723;
 const ORIGIN = `http://localhost:${PORT}`;
 const APP_DIR = path.join(__dirname, 'app');
+const PKG = require('./package.json');
+
+// "Update now" in Settings downloads the newest Matchroom file from the
+// GitHub releases into this folder (inside the app's own data folder).
+const UPDATE_REPO = PKG.matchroom.updateRepo;
+const SHELL = PKG.matchroom.shell;
+const APP_FILE_RE = /^WD_Womens_First_Team_Matchroom_v(\d+)\.html$/;
+let UPDATE_DIR = null;
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -20,10 +29,25 @@ if (!app.requestSingleInstanceLock()) {
 
 let mainWindow = null;
 
+function appFiles() {
+  const list = [];
+  for (const dir of [APP_DIR, UPDATE_DIR]) {
+    if (!dir) continue;
+    let names = [];
+    try {
+      names = fs.readdirSync(dir);
+    } catch {}
+    for (const name of names) {
+      const m = name.match(APP_FILE_RE);
+      if (m) list.push({ name, dir, version: Number(m[1]) });
+    }
+  }
+  return list.sort((a, b) => b.version - a.version);
+}
+
 function newestAppFile() {
-  const files = fs.readdirSync(APP_DIR).filter((f) => /^WD_Womens_First_Team_Matchroom_v\d+\.html$/.test(f));
-  files.sort((a, b) => Number(b.match(/_v(\d+)\.html$/)[1]) - Number(a.match(/_v(\d+)\.html$/)[1]));
-  if (!files.length) throw new Error('No Matchroom app file found in the app folder.');
+  const files = appFiles();
+  if (!files.length) throw new Error('No Matchroom app file found.');
   return files[0];
 }
 
@@ -46,9 +70,11 @@ async function handleRequest(req, res) {
       return;
     }
     const pathname = new URL(req.url, ORIGIN).pathname;
-    const rel = decodeURIComponent(pathname).replace(/^\/+/, '') || newestAppFile();
-    const full = path.normalize(path.join(APP_DIR, rel));
-    if (!full.startsWith(APP_DIR + path.sep)) {
+    const rel = decodeURIComponent(pathname).replace(/^\/+/, '') || newestAppFile().name;
+    const hit = APP_FILE_RE.test(rel) ? appFiles().find((f) => f.name === rel) : null;
+    const base = hit ? hit.dir : APP_DIR;
+    const full = path.normalize(path.join(base, rel));
+    if (!full.startsWith(base + path.sep)) {
       res.writeHead(404).end();
       return;
     }
@@ -170,6 +196,80 @@ ipcMain.on('wd-prompt', (event, message, defaultValue) => {
   });
 });
 
+// ---- Update now (Settings) ----
+const RELEASES_PAGE = `https://github.com/${UPDATE_REPO}/releases/latest`;
+
+async function fetchLatest() {
+  const res = await net.fetch(`https://github.com/${UPDATE_REPO}/releases/latest/download/latest.json?t=${Date.now()}`, {
+    cache: 'no-store'
+  });
+  if (!res.ok) throw new Error(`GitHub answered ${res.status}.`);
+  const info = await res.json();
+  const version = Number(info.version);
+  const m = String(info.file || '').match(APP_FILE_RE);
+  if (!Number.isInteger(version) || !m || Number(m[1]) !== version || !/^[0-9a-f]{64}$/.test(String(info.sha256))) {
+    throw new Error('The update information on GitHub is not in the expected form.');
+  }
+  return { version, file: info.file, sha256: info.sha256, shell: Number(info.shell) || 0 };
+}
+
+async function checkForUpdate() {
+  try {
+    const current = newestAppFile().version;
+    const latest = await fetchLatest();
+    if (latest.version <= current) return { status: 'current', current, latest: latest.version };
+    if (latest.shell > SHELL) return { status: 'needs-installer', current, latest: latest.version, page: RELEASES_PAGE };
+    return { status: 'available', current, latest: latest.version };
+  } catch (err) {
+    return {
+      status: 'error',
+      message: `Could not check for updates. Check the internet connection and try again. (${err && err.message})`
+    };
+  }
+}
+
+let installing = false;
+async function installUpdate() {
+  if (installing) return { status: 'error', message: 'An update is already being installed.' };
+  installing = true;
+  try {
+    const current = newestAppFile().version;
+    const latest = await fetchLatest();
+    if (latest.version <= current) return { status: 'current', current };
+    if (latest.shell > SHELL) return { status: 'needs-installer', latest: latest.version, page: RELEASES_PAGE };
+    const res = await net.fetch(
+      `https://github.com/${UPDATE_REPO}/releases/download/v${latest.version}/${encodeURIComponent(latest.file)}`,
+      { cache: 'no-store' }
+    );
+    if (!res.ok) throw new Error(`GitHub answered ${res.status}.`);
+    const data = Buffer.from(await res.arrayBuffer());
+    const sum = crypto.createHash('sha256').update(data).digest('hex');
+    if (sum !== latest.sha256) throw new Error('The downloaded file was incomplete. Please try again.');
+    await fs.promises.mkdir(UPDATE_DIR, { recursive: true });
+    const tmp = path.join(UPDATE_DIR, latest.file + '.part');
+    await fs.promises.writeFile(tmp, data);
+    await fs.promises.rename(tmp, path.join(UPDATE_DIR, latest.file));
+    // Keep the newest two downloaded versions, remove older ones.
+    appFiles()
+      .filter((f) => f.dir === UPDATE_DIR)
+      .slice(2)
+      .forEach((f) => fs.promises.unlink(path.join(UPDATE_DIR, f.name)).catch(() => {}));
+    setTimeout(() => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.loadURL(`${ORIGIN}/${encodeURIComponent(newestAppFile().name)}`);
+      }
+    }, 1200);
+    return { status: 'installed', version: latest.version };
+  } catch (err) {
+    return { status: 'error', message: `The update could not be installed. ${err && err.message}` };
+  } finally {
+    installing = false;
+  }
+}
+
+ipcMain.handle('wd-update-check', () => checkForUpdate());
+ipcMain.handle('wd-update-install', () => installUpdate());
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -195,7 +295,7 @@ function createWindow() {
   mainWindow.on('closed', () => {
     mainWindow = null;
   });
-  mainWindow.loadURL(`${ORIGIN}/${encodeURIComponent(newestAppFile())}`);
+  mainWindow.loadURL(`${ORIGIN}/${encodeURIComponent(newestAppFile().name)}`);
 }
 
 app.on('web-contents-created', (_event, contents) => guardContents(contents));
@@ -207,6 +307,7 @@ app.on('second-instance', () => {
 });
 
 app.whenReady().then(async () => {
+  UPDATE_DIR = path.join(app.getPath('userData'), 'app-updates');
   try {
     await serveAppFiles();
   } catch (err) {
