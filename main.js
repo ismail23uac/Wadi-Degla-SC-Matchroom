@@ -1,7 +1,7 @@
 // WD Matchroom desktop app (Electron).
 // Shows the newest WD_Womens_First_Team_Matchroom_vNN.html from the app/ folder.
 
-const { app, BrowserWindow, session, shell, ipcMain, dialog, net } = require('electron');
+const { app, BrowserWindow, session, shell, ipcMain, dialog, net, Notification } = require('electron');
 const crypto = require('crypto');
 const path = require('path');
 const fs = require('fs');
@@ -22,6 +22,8 @@ const UPDATE_REPO = PKG.matchroom.updateRepo;
 const SHELL = PKG.matchroom.shell;
 const APP_FILE_RE = /^WD_Womens_First_Team_Matchroom_v(\d+)\.html$/;
 let UPDATE_DIR = null;
+
+if (process.platform === 'win32') app.setAppUserModelId('com.wadidegla.matchroom');
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -270,6 +272,47 @@ async function installUpdate() {
 ipcMain.handle('wd-update-check', () => checkForUpdate());
 ipcMain.handle('wd-update-install', () => installUpdate());
 
+// ---- New-version notification ----
+// Checks GitHub a few seconds after Matchroom opens and then every 3 hours.
+// A new version shows a system notification and a banner inside Matchroom.
+const CHECK_EVERY_MS = 3 * 60 * 60 * 1000;
+let notifiedVersion = 0;
+let lastNotification = null; // keep a reference so the click still works
+
+function showMatchroom() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMinimized()) mainWindow.restore();
+  mainWindow.show();
+  mainWindow.focus();
+}
+
+async function notifyIfUpdate() {
+  const r = await checkForUpdate();
+  if (r.status !== 'available' && r.status !== 'needs-installer') return;
+  if (r.latest <= notifiedVersion) return;
+  notifiedVersion = r.latest;
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('wd-update-available', r);
+  if (!Notification.isSupported()) return;
+  const n = new Notification({
+    title: `Matchroom version ${r.latest} is ready`,
+    body:
+      r.status === 'available'
+        ? 'Click Update now in Matchroom to get it. Your projects stay as they are.'
+        : 'This version needs the new installer. Click to open the download page.'
+  });
+  n.on('click', () => {
+    if (r.status === 'needs-installer') shell.openExternal(r.page);
+    showMatchroom();
+  });
+  n.show();
+  lastNotification = n;
+}
+
+function startUpdateChecks() {
+  setTimeout(() => notifyIfUpdate().catch(() => {}), 8000);
+  setInterval(() => notifyIfUpdate().catch(() => {}), CHECK_EVERY_MS);
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1440,
@@ -320,6 +363,7 @@ app.whenReady().then(async () => {
   }
   setUpSession();
   createWindow();
+  startUpdateChecks();
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();
   });

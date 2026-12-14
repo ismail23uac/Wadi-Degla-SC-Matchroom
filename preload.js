@@ -6,6 +6,10 @@ contextBridge.exposeInMainWorld('wdDesktop', {
   isDesktopApp: true,
   checkForUpdate: () => ipcRenderer.invoke('wd-update-check'),
   installUpdate: () => ipcRenderer.invoke('wd-update-install'),
+  onUpdateAvailable: (callback) => {
+    if (typeof callback !== 'function') return;
+    ipcRenderer.on('wd-update-available', (_event, info) => callback(info));
+  },
   prompt: (message, defaultValue) =>
     ipcRenderer.sendSync(
       'wd-prompt',
