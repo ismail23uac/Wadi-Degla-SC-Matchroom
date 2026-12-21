@@ -1,14 +1,14 @@
 {
   "name": "wd-matchroom",
   "productName": "WD Matchroom",
-  "version": "28.0.0",
+  "version": "29.0.0",
   "description": "WD's Women's First Team Matchroom",
   "author": "Wadi Degla SC Women's First Team",
   "private": true,
   "main": "main.js",
   "matchroom": {
     "updateRepo": "ismail23uac/Wadi-Degla-SC-Matchroom",
-    "shell": 3
+    "shell": 4
   },
   "scripts": {
     "start": "electron .",

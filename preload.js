@@ -16,6 +16,10 @@ contextBridge.exposeInMainWorld('wdDesktop', {
     end: (id) => ipcRenderer.invoke('wd-save-end', Number(id)),
     abort: (id) => ipcRenderer.invoke('wd-save-abort', Number(id))
   },
+  onUpdateProgress: (callback) => {
+    if (typeof callback !== 'function') return;
+    ipcRenderer.on('wd-update-progress', (_event, f) => callback(Number(f) || 0));
+  },
   onUpdateAvailable: (callback) => {
     if (typeof callback !== 'function') return;
     ipcRenderer.on('wd-update-available', (_event, info) => callback(info));

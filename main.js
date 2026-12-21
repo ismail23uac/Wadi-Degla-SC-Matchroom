@@ -3,6 +3,8 @@
 
 const { app, BrowserWindow, session, shell, ipcMain, dialog, net, Notification } = require('electron');
 const crypto = require('crypto');
+const os = require('os');
+const { spawn, execFile } = require('child_process');
 const path = require('path');
 const fs = require('fs');
 const http = require('http');
@@ -338,7 +340,10 @@ async function checkForUpdate() {
     const current = newestAppFile().version;
     const latest = await fetchLatest();
     if (latest.version <= current) return { status: 'current', current, latest: latest.version };
-    if (latest.shell > SHELL) return { status: 'needs-installer', current, latest: latest.version, page: RELEASES_PAGE };
+    if (latest.shell > SHELL)
+      return canSelfInstall()
+        ? { status: 'available', full: true, current, latest: latest.version }
+        : { status: 'needs-installer', current, latest: latest.version, page: RELEASES_PAGE };
     return { status: 'available', current, latest: latest.version };
   } catch (err) {
     return {
@@ -346,6 +351,123 @@ async function checkForUpdate() {
       message: `Could not check for updates. Check the internet connection and try again. (${err && err.message})`
     };
   }
+}
+
+// ---- Full update: new desktop app from the Releases page (v29) ----
+// Used when a new version also changes the desktop app itself. Downloads the
+// installer for this computer, installs it and reopens Matchroom.
+function sendProgress(f) {
+  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('wd-update-progress', f);
+}
+
+function macAppPath() {
+  const p = path.resolve(process.execPath, '..', '..', '..');
+  return p.endsWith('.app') ? p : null;
+}
+
+function canSelfInstall() {
+  if (!app.isPackaged) return false;
+  if (process.platform === 'win32') return true;
+  if (process.platform === 'darwin') {
+    const a = macAppPath();
+    if (!a || a.startsWith('/Volumes/') || a.includes('/AppTranslocation/')) return false;
+    try {
+      fs.accessSync(path.dirname(a), fs.constants.W_OK);
+      fs.accessSync(a, fs.constants.W_OK);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+async function downloadTo(url, dest) {
+  const res = await net.fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`GitHub answered ${res.status}.`);
+  const total = Number(res.headers.get('content-length')) || 0;
+  const fh = await fs.promises.open(dest, 'w');
+  let got = 0,
+    lastSent = 0;
+  try {
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      await fh.write(value);
+      got += value.length;
+      if (total && Date.now() - lastSent > 250) {
+        lastSent = Date.now();
+        sendProgress(got / total);
+      }
+    }
+  } finally {
+    await fh.close();
+  }
+  if (total && got !== total) throw new Error('The download was incomplete. Please try again.');
+  sendProgress(1);
+}
+
+const run = (cmd, args) =>
+  new Promise((resolve, reject) =>
+    execFile(cmd, args, { timeout: 180000 }, (err, stdout, stderr) => (err ? reject(new Error(String(stderr || err.message).trim())) : resolve(stdout)))
+  );
+
+async function installFullApp(version) {
+  const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'wd-matchroom-update-'));
+  const base = `https://github.com/${UPDATE_REPO}/releases/download/v${version}/`;
+
+  if (process.platform === 'win32') {
+    const exe = path.join(tmp, `WD-Matchroom-v${version}-Windows-Setup.exe`);
+    await downloadTo(base + encodeURIComponent(path.basename(exe)), exe);
+    // Wait a moment for Matchroom to close, then install silently and reopen it.
+    const line = `ping -n 3 127.0.0.1 >nul & "${exe}" /S --force-run`;
+    spawn(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', `"${line}"`], {
+      detached: true,
+      stdio: 'ignore',
+      windowsHide: true,
+      windowsVerbatimArguments: true
+    }).unref();
+    setTimeout(() => app.quit(), 400);
+    return;
+  }
+
+  // macOS: unpack the new app next to the old one, then swap them after Matchroom closes.
+  const appPath = macAppPath();
+  const dmg = path.join(tmp, 'update.dmg');
+  await downloadTo(base + encodeURIComponent(`WD-Matchroom-v${version}-Mac.dmg`), dmg);
+  const mnt = path.join(tmp, 'mnt');
+  await fs.promises.mkdir(mnt);
+  await run('/usr/bin/hdiutil', ['attach', '-nobrowse', '-noautoopen', '-readonly', '-mountpoint', mnt, dmg]);
+  let staged;
+  try {
+    const name = (await fs.promises.readdir(mnt)).find((n) => n.endsWith('.app'));
+    if (!name) throw new Error('The installer did not contain the app.');
+    staged = path.join(path.dirname(appPath), `.${path.basename(appPath, '.app')} update ${version}.app`);
+    await fs.promises.rm(staged, { recursive: true, force: true });
+    await run('/usr/bin/ditto', [path.join(mnt, name), staged]);
+  } finally {
+    await run('/usr/bin/hdiutil', ['detach', mnt, '-force']).catch(() => {});
+  }
+  const script = path.join(tmp, 'swap.sh');
+  await fs.promises.writeFile(
+    script,
+    [
+      '#!/bin/bash',
+      'APP="$1"; NEW="$2"; PID="$3"',
+      'for i in $(seq 1 120); do kill -0 "$PID" 2>/dev/null || break; sleep 0.5; done',
+      'rm -rf "$APP.old"',
+      'if mv "$APP" "$APP.old"; then',
+      '  if mv "$NEW" "$APP"; then rm -rf "$APP.old"; else mv "$APP.old" "$APP"; fi',
+      'fi',
+      '/usr/bin/xattr -dr com.apple.quarantine "$APP" 2>/dev/null',
+      'open "$APP"',
+      ''
+    ].join('\n'),
+    { mode: 0o755 }
+  );
+  spawn('/bin/bash', [script, appPath, staged, String(process.pid)], { detached: true, stdio: 'ignore' }).unref();
+  setTimeout(() => app.quit(), 400);
 }
 
 let installing = false;
@@ -356,7 +478,11 @@ async function installUpdate() {
     const current = newestAppFile().version;
     const latest = await fetchLatest();
     if (latest.version <= current) return { status: 'current', current };
-    if (latest.shell > SHELL) return { status: 'needs-installer', latest: latest.version, page: RELEASES_PAGE };
+    if (latest.shell > SHELL) {
+      if (!canSelfInstall()) return { status: 'needs-installer', latest: latest.version, page: RELEASES_PAGE };
+      await installFullApp(latest.version);
+      return { status: 'restarting', version: latest.version };
+    }
     const res = await net.fetch(
       `https://github.com/${UPDATE_REPO}/releases/download/v${latest.version}/${encodeURIComponent(latest.file)}`,
       { cache: 'no-store' }
