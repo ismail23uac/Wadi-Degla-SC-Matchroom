@@ -198,6 +198,124 @@ ipcMain.on('wd-prompt', (event, message, defaultValue) => {
   });
 });
 
+// ---- Save all into a folder (v28) ----
+// The folder is chosen with the normal Mac / Windows folder dialog and
+// remembered for next time. Matchroom only writes into folders chosen here.
+const SETTINGS_FILE = () => path.join(app.getPath('userData'), 'matchroom-settings.json');
+function readSettings() {
+  try {
+    return JSON.parse(fs.readFileSync(SETTINGS_FILE(), 'utf8')) || {};
+  } catch {
+    return {};
+  }
+}
+function writeSettings(o) {
+  try {
+    fs.writeFileSync(SETTINGS_FILE(), JSON.stringify(o));
+  } catch {}
+}
+const allowedDirs = new Set();
+const folderInfo = (dir) => ({ path: dir, name: path.basename(dir) || dir });
+
+ipcMain.handle('wd-folder-pick', async (event) => {
+  const win = BrowserWindow.fromWebContents(event.sender) || mainWindow;
+  const last = readSettings().saveDir;
+  const r = await dialog.showOpenDialog(win, {
+    title: 'Choose a folder for finished videos',
+    buttonLabel: 'Use this folder',
+    defaultPath: last && fs.existsSync(last) ? last : app.getPath('videos'),
+    properties: ['openDirectory', 'createDirectory', 'promptToCreate']
+  });
+  if (r.canceled || !r.filePaths || !r.filePaths[0]) return null;
+  const dir = r.filePaths[0];
+  await fs.promises.mkdir(dir, { recursive: true });
+  await fs.promises.access(dir, fs.constants.W_OK);
+  allowedDirs.add(dir);
+  writeSettings({ ...readSettings(), saveDir: dir });
+  return folderInfo(dir);
+});
+
+ipcMain.handle('wd-folder-last', async () => {
+  const dir = readSettings().saveDir;
+  if (!dir) return null;
+  try {
+    if (!(await fs.promises.stat(dir)).isDirectory()) return null;
+    await fs.promises.access(dir, fs.constants.W_OK);
+  } catch {
+    return null;
+  }
+  allowedDirs.add(dir);
+  return folderInfo(dir);
+});
+
+ipcMain.handle('wd-folder-forget', () => {
+  const st = readSettings();
+  delete st.saveDir;
+  writeSettings(st);
+  return true;
+});
+
+ipcMain.handle('wd-folder-open', (_event, dir) => (allowedDirs.has(dir) ? shell.openPath(dir) : 'Folder not chosen in Matchroom'));
+
+const writes = new Map();
+let writeId = 0;
+function safeFileName(n) {
+  let b = path
+    .basename(String(n || 'video.mp4'))
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_')
+    .trim();
+  if (!b || b === '.' || b === '..') b = 'video.mp4';
+  return b.slice(0, 180);
+}
+
+ipcMain.handle('wd-save-begin', async (_event, dir, name) => {
+  if (!allowedDirs.has(dir)) throw new Error('This folder was not chosen in Matchroom. Choose it again.');
+  await fs.promises.access(dir, fs.constants.W_OK);
+  const base = safeFileName(name),
+    ext = path.extname(base),
+    stem = base.slice(0, base.length - ext.length);
+  let final = base;
+  for (let n = 2; fs.existsSync(path.join(dir, final)); n++) final = `${stem} (${n})${ext}`;
+  const tmp = path.join(dir, `.${final}.part`);
+  const fh = await fs.promises.open(tmp, 'w');
+  const id = ++writeId;
+  writes.set(id, { fh, tmp, dest: path.join(dir, final), name: final });
+  return { id, name: final };
+});
+
+ipcMain.handle('wd-save-chunk', async (_event, id, chunk) => {
+  const w = writes.get(id);
+  if (!w) throw new Error('The save was interrupted.');
+  await w.fh.write(Buffer.from(chunk));
+  return true;
+});
+
+ipcMain.handle('wd-save-end', async (_event, id) => {
+  const w = writes.get(id);
+  if (!w) throw new Error('The save was interrupted.');
+  writes.delete(id);
+  await w.fh.close();
+  let dest = w.dest;
+  if (fs.existsSync(dest)) {
+    const ext = path.extname(dest),
+      stem = dest.slice(0, dest.length - ext.length);
+    for (let n = 2; fs.existsSync(dest); n++) dest = `${stem} (${n})${ext}`;
+  }
+  await fs.promises.rename(w.tmp, dest);
+  return { name: path.basename(dest) };
+});
+
+ipcMain.handle('wd-save-abort', async (_event, id) => {
+  const w = writes.get(id);
+  if (!w) return true;
+  writes.delete(id);
+  try {
+    await w.fh.close();
+  } catch {}
+  fs.promises.unlink(w.tmp).catch(() => {});
+  return true;
+});
+
 // ---- Update now (Settings) ----
 const RELEASES_PAGE = `https://github.com/${UPDATE_REPO}/releases/latest`;
 

@@ -6,6 +6,16 @@ contextBridge.exposeInMainWorld('wdDesktop', {
   isDesktopApp: true,
   checkForUpdate: () => ipcRenderer.invoke('wd-update-check'),
   installUpdate: () => ipcRenderer.invoke('wd-update-install'),
+  folders: {
+    pick: () => ipcRenderer.invoke('wd-folder-pick'),
+    last: () => ipcRenderer.invoke('wd-folder-last'),
+    forget: () => ipcRenderer.invoke('wd-folder-forget'),
+    open: (dir) => ipcRenderer.invoke('wd-folder-open', String(dir)),
+    begin: (dir, name) => ipcRenderer.invoke('wd-save-begin', String(dir), String(name)),
+    chunk: (id, bytes) => ipcRenderer.invoke('wd-save-chunk', Number(id), bytes),
+    end: (id) => ipcRenderer.invoke('wd-save-end', Number(id)),
+    abort: (id) => ipcRenderer.invoke('wd-save-abort', Number(id))
+  },
   onUpdateAvailable: (callback) => {
     if (typeof callback !== 'function') return;
     ipcRenderer.on('wd-update-available', (_event, info) => callback(info));
